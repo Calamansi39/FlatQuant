@@ -4,6 +4,7 @@ import torch.nn.functional as F
 
 from flatquant.quant_utils import WeightQuantizer, ActivationQuantizer
 from flatquant.flat_utils import kronecker_matmul
+from flatquant.teal_utils import TealInputSparsifier
 
 class FlatQuantizedLinear(nn.Module):
     def __init__(self, args, linear: nn.Linear):
@@ -14,6 +15,12 @@ class FlatQuantizedLinear(nn.Module):
         self.weight_quantizer = WeightQuantizer()
         self.weight_quantizer.configure(args.w_bits, perchannel=True, sym=not(args.w_asym), mse=False)
         self.act_quantizer = ActivationQuantizer(bits=args.a_bits, sym=not(args.a_asym), lac=args.lac, groupsize=args.a_groupsize, )
+        self.input_sparsifier = TealInputSparsifier(
+            target_sparsity=args.teal_sparsity,
+            max_samples=args.teal_max_samples,
+            apply_prefill=args.teal_apply_prefill,
+            prefill_keep_ratio=args.teal_prefill_keep_ratio,
+        ) if getattr(args, "teal", False) else None
 
         self.lwc = args.lwc
         if self.lwc:
@@ -56,6 +63,8 @@ class FlatQuantizedLinear(nn.Module):
         # quantize weight
         self.weight_quantizer.find_params(weight)
         weight = self.weight_quantizer(weight)
+        if self.input_sparsifier is not None:
+            hidden_states = self.input_sparsifier(hidden_states)
         # quantize activation
         hidden_states = self.act_quantizer(hidden_states)
 
@@ -74,6 +83,8 @@ class FlatQuantizedLinear(nn.Module):
 
     def _eval_forward(self, hidden_states):
         x_dtype = hidden_states.dtype
+        if self.input_sparsifier is not None:
+            hidden_states = self.input_sparsifier(hidden_states)
         hidden_states = self.act_quantizer(hidden_states).to(x_dtype)
 
         output = self.linear(hidden_states)
@@ -95,4 +106,3 @@ class FlatQuantizedLinear(nn.Module):
         
         self.linear.weight.data = weight.to(ori_dtype)
         self._eval_mode = True
-
