@@ -20,13 +20,16 @@ def cali_flat_quant(args, model, dataloader, dev, logger):
     for name, param in model.named_parameters():
         param.requires_grad = False
 
-    # activate AMP
-    if args.deactive_amp:
-        dtype = torch.float32
+    # activate AMP only when calibrating on CUDA
+    dev_type = dev.type if isinstance(dev, torch.device) else str(dev).split(":")[0]
+    if args.deactive_amp or dev_type != "cuda":
+        dtype = torch.float32 if dev_type == "cpu" else (
+            torch.float16 if isinstance(model, transformers.LlamaForCausalLM) else torch.bfloat16
+        )
         traincast = nullcontext
     else:
         dtype = torch.float16 if isinstance(model, transformers.LlamaForCausalLM) else torch.bfloat16
-        traincast = functools.partial(torch.amp.autocast, device_type="cuda", dtype=dtype)
+        traincast = functools.partial(torch.amp.autocast, device_type=dev_type, dtype=dtype)
 
     # move embedding layer and first layer to target device
     layers = model.model.layers
@@ -75,7 +78,8 @@ def cali_flat_quant(args, model, dataloader, dev, logger):
     if hasattr(model.model, "rotary_emb"):
         model.model.rotary_emb = model.model.rotary_emb.cpu()
     # raise ValueError("Only support for llama-2/Llama-3/qwen-2 now")
-    torch.cuda.empty_cache()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
 
     # same input of first layer for fp model and quant model
     fp_inps = inps   # take output of fp model as input
@@ -162,11 +166,12 @@ def cali_flat_quant(args, model, dataloader, dev, logger):
             if name in dtype_dict.keys():
                 param.data = param.to(dtype_dict[name])
         del layer
-        torch.cuda.empty_cache()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
 
     del inps, fp_inps, fp_outs
     gc.collect()
-    torch.cuda.empty_cache()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
     model.config.use_cache = use_cache
     return model
-

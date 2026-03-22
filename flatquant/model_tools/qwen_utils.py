@@ -9,6 +9,7 @@ from flatquant.function_utils import get_init_scale, get_decompose_dim
 from flatquant.trans_utils import SVDSingleTransMatrix, SVDDecomposeTransMatrix
 from flatquant.trans_utils import InvSingleTransMatrix, InvDecomposeTransMatrix
 from flatquant.flat_linear import FlatQuantizedLinear
+from flatquant.cats_utils import CatsActivationSparsifier
 
 from transformers.models.qwen2.modeling_qwen2 import Qwen2MLP, Qwen2Attention, \
                                                      apply_rotary_pos_emb, repeat_kv
@@ -25,13 +26,17 @@ class FlatQuantQwen2MLP(torch.nn.Module):
         self.up_proj = FlatQuantizedLinear(args, module.up_proj)
         self.gate_proj = FlatQuantizedLinear(args, module.gate_proj)
         self.down_proj = FlatQuantizedLinear(args, module.down_proj)
+        self.cats_sparsifier = CatsActivationSparsifier(
+            target_sparsity=args.cats_sparsity,
+            max_samples=args.cats_max_samples,
+        ) if getattr(args, "cats", False) else None
         self.add_fq_trans()
 
         self._ori_mode = False
         self.diag_init = args.diag_init
         if self.diag_init == "sq_style":
-            self.up_smax = torch.ones_like(self.up_proj.linear.weight.abs().max(dim=0)[0]).cuda() * 1e-5
-            self.down_smax = torch.ones_like(self.down_proj.linear.weight.abs().max(dim=0)[0]).cuda() * 1e-5
+            self.up_smax = torch.ones_like(self.up_proj.linear.weight.abs().max(dim=0)[0]).to(self.up_proj.linear.weight.device) * 1e-5
+            self.down_smax = torch.ones_like(self.down_proj.linear.weight.abs().max(dim=0)[0]).to(self.down_proj.linear.weight.device) * 1e-5
         
     def add_fq_trans(self):
         if self.args.direct_inv:
@@ -54,7 +59,10 @@ class FlatQuantQwen2MLP(torch.nn.Module):
         up_states = self.up_proj(x_ts, qa_trans=self.up_gate_trans)
         gate_states = self.gate_proj(x_ts, qa_trans=self.up_gate_trans)
 
-        x_act_fn = self.act_fn(gate_states) * up_states
+        gate_states = self.act_fn(gate_states)
+        if self.cats_sparsifier is not None:
+            gate_states = self.cats_sparsifier(gate_states)
+        x_act_fn = gate_states * up_states
         if self.down_trans is not None:
             x_ts_2 = self.down_trans(x_act_fn)
         else:
@@ -65,9 +73,11 @@ class FlatQuantQwen2MLP(torch.nn.Module):
     def _ori_forward(self, x):
         '''origin implement: down_proj = self.down_proj(self.act_fn(self.gate_proj(x)) * self.up_proj(x))'''
         if self.diag_init == "sq_style":
+            self.up_smax = self.up_smax.to(x.device)
             self.up_smax = torch.maximum(self.up_smax, x.reshape(-1, x.shape[-1]).abs().max(0)[0].clone().detach())
         x = self.act_fn(self.gate_proj._ori_forward(x)) * self.up_proj._ori_forward(x)
         if self.diag_init == "sq_style":
+            self.down_smax = self.down_smax.to(x.device)
             self.down_smax = torch.maximum(self.down_smax, x.reshape(-1, x.shape[-1]).abs().max(0)[0].clone().detach())
         down_states = self.down_proj._ori_forward(x)
         return down_states
@@ -136,7 +146,7 @@ class FlatQuantQwen2Attention(Qwen2Attention):
         self._eval_mode = False
         self.diag_init = args.diag_init
         if self.diag_init == "sq_style":
-            self.ln_smax = torch.ones_like(self.q_proj.linear.weight.abs().max(dim=0)[0]).cuda() * 1e-5
+            self.ln_smax = torch.ones_like(self.q_proj.linear.weight.abs().max(dim=0)[0]).to(self.q_proj.linear.weight.device) * 1e-5
 
     def add_fq_trans(self):
         if self.args.direct_inv:
@@ -173,6 +183,7 @@ class FlatQuantQwen2Attention(Qwen2Attention):
 
     def _ori_forward_after_ln(self, hidden_states):
         if self.diag_init == "sq_style" and hasattr(self, "ln_smax"):
+            self.ln_smax = self.ln_smax.to(hidden_states.device)
             self.ln_smax = torch.maximum(self.ln_smax, \
                 hidden_states.reshape(-1, hidden_states.shape[-1]).abs().max(0)[0].clone().detach())
         query_states = self.q_proj._ori_forward(hidden_states)
