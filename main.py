@@ -7,6 +7,7 @@ import flatquant.data_utils as data_utils
 import flatquant.eval_utils as eval_utils
 import flatquant.train_utils as train_utils
 import flatquant.flat_utils as flat_utils
+import flatquant.rsparse_utils as rsparse_utils
 import gptq_utils
 
 def main():
@@ -45,6 +46,9 @@ def main():
         else: # RTN Weight Quantization
             quantizers = gptq_utils.rtn_fwrd(model, utils.DEV, args)
         save_dict["w_quantizers"] = quantizers
+
+    if getattr(args, "rsparse", False):
+        rsparse_utils.calibrate_rsparse(model, trainloader, utils.DEV)
 
     ## save quantized weight
     if args.quantized_save:

@@ -30,7 +30,7 @@ def parser_gen():
 
     # General Arguments
     parser.add_argument('--model', type=str, default='meta-llama/Llama-2-7b-hf',
-                        help='Model to load.', choices=supported_models)
+                        help='Model to load. Supports original FlatQuant paths and arbitrary local HuggingFace snapshot/cache paths.')
     parser.add_argument('--seed', type=int, default=0, help='Random seed for HuggingFace and PyTorch.')
     parser.add_argument('--hf_token', type=str, default=None, help='HuggingFace token for model access.')
 
@@ -139,6 +139,18 @@ def parser_gen():
     # Add quantized_save flag
     parser.add_argument('--quantized_save', action = "store_true", default = False,
                         help = 'Save the quantized model checkpoint.')
+
+    # R-Sparse Arguments
+    parser.add_argument('--rsparse', action='store_true', default=False,
+                        help='Enable R-Sparse-style sparse+low-rank linear approximation.')
+    parser.add_argument('--rsparse_sparsity', type=float, default=0.5,
+                        help='Overall target sparsity budget for R-Sparse calibration.')
+    parser.add_argument('--rsparse_sparse_ratio', type=float, default=0.5,
+                        help='Budget split between sparse branch and low-rank branch.')
+    parser.add_argument('--rsparse_max_samples', type=int, default=200000,
+                        help='Maximum number of sampled scaled inputs to keep per linear layer during R-Sparse calibration.')
+    parser.add_argument('--rsparse_prefill_ratio', type=float, default=0.5,
+                        help='Dense prefix ratio during prefill for R-Sparse.')
 
     args = parser.parse_args()
     if args.a_groupsize > -1:

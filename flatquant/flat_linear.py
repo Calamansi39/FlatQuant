@@ -4,6 +4,7 @@ import torch.nn.functional as F
 
 from flatquant.quant_utils import WeightQuantizer, ActivationQuantizer
 from flatquant.flat_utils import kronecker_matmul
+from flatquant.rsparse_utils import RSparseState
 
 class FlatQuantizedLinear(nn.Module):
     def __init__(self, args, linear: nn.Linear):
@@ -14,6 +15,12 @@ class FlatQuantizedLinear(nn.Module):
         self.weight_quantizer = WeightQuantizer()
         self.weight_quantizer.configure(args.w_bits, perchannel=True, sym=not(args.w_asym), mse=False)
         self.act_quantizer = ActivationQuantizer(bits=args.a_bits, sym=not(args.a_asym), lac=args.lac, groupsize=args.a_groupsize, )
+        self.rsparse_state = RSparseState(
+            target_sparsity=args.rsparse_sparsity,
+            sparse_ratio=args.rsparse_sparse_ratio,
+            max_samples=args.rsparse_max_samples,
+            prefill_ratio=args.rsparse_prefill_ratio,
+        ) if getattr(args, "rsparse", False) else None
 
         self.lwc = args.lwc
         if self.lwc:
@@ -73,11 +80,47 @@ class FlatQuantizedLinear(nn.Module):
             return self._eval_forward(hidden_states)
 
     def _eval_forward(self, hidden_states):
+        if self.rsparse_state is not None and (self.rsparse_state.enabled or self.rsparse_state.collecting):
+            return self._eval_forward_rsparse(hidden_states)
         x_dtype = hidden_states.dtype
         hidden_states = self.act_quantizer(hidden_states).to(x_dtype)
 
         output = self.linear(hidden_states)
         return output
+
+    def _eval_forward_rsparse(self, hidden_states):
+        x_dtype = hidden_states.dtype
+        state = self.rsparse_state
+        if state.collecting:
+            state._collect_samples(hidden_states)
+
+        if hidden_states.size(1) > 1:
+            dense_prefix = int(hidden_states.size(1) * state.prefill_ratio)
+            prefix = hidden_states[:, :dense_prefix, :]
+            suffix = hidden_states[:, dense_prefix:, :]
+            outputs = []
+            if prefix.numel() > 0:
+                prefix_q = self.act_quantizer(prefix).to(x_dtype)
+                outputs.append(self.linear(prefix_q))
+            if suffix.numel() > 0:
+                outputs.append(self._eval_forward_rsparse_suffix(suffix, x_dtype))
+            return torch.cat(outputs, dim=1) if len(outputs) > 1 else outputs[0]
+        return self._eval_forward_rsparse_suffix(hidden_states, x_dtype)
+
+    def _eval_forward_rsparse_suffix(self, hidden_states, x_dtype):
+        state = self.rsparse_state
+        scaled = hidden_states * state.scale.to(hidden_states).view(1, 1, -1)
+        mask = (scaled.abs() > state.threshold.to(hidden_states)).to(hidden_states.dtype)
+        quantized = self.act_quantizer(hidden_states).to(x_dtype)
+
+        sparse_output = self.linear(quantized * mask)
+        if state.rank <= 0 or state.V.numel() == 0:
+            return sparse_output
+
+        low_rank_input = quantized * (1 - mask)
+        factors = state.V.to(low_rank_input) * state.S.to(low_rank_input).unsqueeze(0)
+        low_rank_output = torch.matmul(torch.matmul(low_rank_input, factors), state.U.to(low_rank_input).T)
+        return sparse_output + low_rank_output
 
     def reparameterize(self, qa_trans=None, out_trans=None):
         weight = self.linear.weight.data
@@ -95,4 +138,3 @@ class FlatQuantizedLinear(nn.Module):
         
         self.linear.weight.data = weight.to(ori_dtype)
         self._eval_mode = True
-

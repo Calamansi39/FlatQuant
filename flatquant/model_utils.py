@@ -1,6 +1,7 @@
 import torch
 import transformers
 import logging
+import os
 from flatquant.utils import skip
 from flatquant.model_tools.llama_utils import apply_flatquant_to_llama
 from flatquant.model_tools.llama31_utils import apply_flatquant_to_llama_31
@@ -12,9 +13,36 @@ def skip_initialization():
     torch.nn.init.normal_ = skip
 
 
+def resolve_model_path(model_name):
+    if os.path.isdir(model_name):
+        ref_file = os.path.join(model_name, "refs", "main")
+        snapshots_dir = os.path.join(model_name, "snapshots")
+        if os.path.isfile(ref_file) and os.path.isdir(snapshots_dir):
+            with open(ref_file) as f:
+                snapshot = f.read().strip()
+            snapshot_dir = os.path.join(snapshots_dir, snapshot)
+            if os.path.isdir(snapshot_dir):
+                return snapshot_dir
+    return model_name
+
+
+def get_llama_config(model_name):
+    config_dict, _ = transformers.LlamaConfig.get_config_dict(model_name)
+    rope_scaling = config_dict.get("rope_scaling")
+    if isinstance(rope_scaling, dict):
+        rope_type = rope_scaling.get("type", rope_scaling.get("rope_type"))
+        factor = rope_scaling.get("factor")
+        if rope_type in {"linear", "dynamic"} and factor is not None:
+            config_dict["rope_scaling"] = {"type": rope_type, "factor": factor}
+        else:
+            config_dict["rope_scaling"] = None
+    return transformers.LlamaConfig.from_dict(config_dict)
+
+
 def get_llama(model_name, hf_token):
+    model_name = resolve_model_path(model_name)
     skip_initialization()
-    config = transformers.LlamaConfig.from_pretrained(model_name)
+    config = get_llama_config(model_name)
     config._attn_implementation_internal = "eager"
     model = transformers.LlamaForCausalLM.from_pretrained(model_name,
                                                           torch_dtype='auto',
@@ -27,8 +55,9 @@ def get_llama(model_name, hf_token):
 
 
 def get_llama_31(model_name, hf_token):
+    model_name = resolve_model_path(model_name)
     skip_initialization()
-    config = transformers.LlamaConfig.from_pretrained(model_name)
+    config = get_llama_config(model_name)
     config._attn_implementation_internal = "eager"
     model = transformers.LlamaForCausalLM.from_pretrained(model_name,
                                                           torch_dtype='auto',
@@ -41,6 +70,7 @@ def get_llama_31(model_name, hf_token):
 
 
 def get_qwen2(model_name, hf_token):
+    model_name = resolve_model_path(model_name)
     skip_initialization()
     try:
         from transformers import Qwen2ForCausalLM
@@ -82,4 +112,3 @@ def get_model(model_name, hf_token=None):
         return get_qwen2(model_name, hf_token)
     else:
         raise ValueError(f'Unknown model {model_name}')
-
