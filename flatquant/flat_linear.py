@@ -117,10 +117,14 @@ class FlatQuantizedLinear(nn.Module):
         if state.rank <= 0 or state.V.numel() == 0:
             return sparse_output
 
-        low_rank_input = quantized * (1 - mask)
-        factors = state.V.to(low_rank_input) * state.S.to(low_rank_input).unsqueeze(0)
-        low_rank_output = torch.matmul(torch.matmul(low_rank_input, factors), state.U.to(low_rank_input).T)
-        return sparse_output + low_rank_output
+        # Keep the residual branch faithful to the original R-Sparse logic:
+        # use the unquantized masked input and execute the low-rank path in bf16.
+        low_rank_dtype = torch.bfloat16
+        low_rank_input = (hidden_states * (1 - mask)).to(low_rank_dtype)
+        factors = state.V.to(low_rank_dtype).to(low_rank_input.device)
+        factors = factors * state.S.to(low_rank_dtype).to(low_rank_input.device).unsqueeze(0)
+        low_rank_output = torch.matmul(torch.matmul(low_rank_input, factors), state.U.to(low_rank_dtype).to(low_rank_input.device).T)
+        return sparse_output.to(low_rank_output.dtype) + low_rank_output
 
     def reparameterize(self, qa_trans=None, out_trans=None):
         weight = self.linear.weight.data
