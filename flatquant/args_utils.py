@@ -147,6 +147,8 @@ def parser_gen():
                         help='Overall target sparsity budget for R-Sparse calibration.')
     parser.add_argument('--rsparse_sparse_ratio', type=float, default=0.5,
                         help='Budget split between sparse branch and low-rank branch.')
+    parser.add_argument('--rsparse_sparse_config_file', type=str, default=None,
+                        help='Optional per-module alpha/s config from the original R-Sparse search results.')
     parser.add_argument('--rsparse_max_samples', type=int, default=200000,
                         help='Maximum number of sampled scaled inputs to keep per linear layer during R-Sparse calibration.')
     parser.add_argument('--rsparse_prefill_ratio', type=float, default=0.5,

@@ -1,6 +1,8 @@
 import math
+import os
 import torch
 import torch.nn as nn
+import numpy as np
 
 
 class RSparseState(nn.Module):
@@ -79,20 +81,72 @@ class RSparseState(nn.Module):
 
 
 def iter_rsparse_modules(model):
-    for module in model.modules():
+    module_order = {
+        "self_attn.q_proj": 0,
+        "self_attn.k_proj": 1,
+        "self_attn.v_proj": 2,
+        "self_attn.o_proj": 3,
+        "mlp.gate_proj": 4,
+        "mlp.up_proj": 5,
+        "mlp.down_proj": 6,
+    }
+    found = []
+    for name, module in model.named_modules():
         state = getattr(module, "rsparse_state", None)
         if isinstance(state, RSparseState):
-            yield module
+            found.append((name, module))
+
+    def sort_key(item):
+        name, _ = item
+        parts = name.split(".")
+        layer_idx = next((int(parts[i + 1]) for i, p in enumerate(parts[:-1]) if p == "layers"), -1)
+        suffix = ".".join(parts[-2:])
+        return (layer_idx, module_order.get(suffix, 999), name)
+
+    for item in sorted(found, key=sort_key):
+        yield item
+
+
+def _load_sparse_config(path):
+    if path is None:
+        return None
+    if not os.path.exists(path):
+        raise FileNotFoundError(f"R-Sparse sparse config file not found: {path}")
+    config = np.loadtxt(path, dtype=np.float64).reshape(-1)
+    if config.size % 2 != 0:
+        raise ValueError(f"R-Sparse sparse config must contain alpha/s pairs, got {config.size} values from {path}")
+    return config
+
+
+def _apply_sparse_config(modules, sparse_config):
+    if sparse_config is None:
+        return
+    if sparse_config.size != len(modules) * 2:
+        raise ValueError(
+            f"R-Sparse sparse config size mismatch: got {sparse_config.size // 2} pairs "
+            f"for {len(modules)} modules"
+        )
+    for idx, (_, module) in enumerate(modules):
+        alpha = float(sparse_config[idx * 2])
+        target_s = float(sparse_config[idx * 2 + 1])
+        module.rsparse_state.sparse_ratio = alpha
+        module.rsparse_state.target_sparsity = 1 - (1 - target_s) * alpha
 
 
 @torch.no_grad()
-def calibrate_rsparse(model, dataloader, dev):
+def calibrate_rsparse(model, dataloader, dev, sparse_config_path=None):
     modules = list(iter_rsparse_modules(model))
     if not modules:
         return
 
-    for module in modules:
-        module.rsparse_state.prepare(module.linear.weight.data.detach())
+    sparse_config = _load_sparse_config(sparse_config_path)
+    _apply_sparse_config(modules, sparse_config)
+
+    for _, module in modules:
+        dense_weight = getattr(module, "rsparse_dense_weight", torch.empty(0, device=module.linear.weight.device))
+        if dense_weight.numel() == 0:
+            dense_weight = module.linear.weight.data.detach()
+        module.rsparse_state.prepare(dense_weight)
         module.rsparse_state.set_enabled(False)
         module.rsparse_state.reset_collection()
 
@@ -102,6 +156,6 @@ def calibrate_rsparse(model, dataloader, dev):
         sample = batch[0] if isinstance(batch, (list, tuple)) else batch
         model(sample.to(dev))
 
-    for module in modules:
+    for _, module in modules:
         module.rsparse_state.finish_collection()
         module.rsparse_state.set_enabled(True)

@@ -48,7 +48,12 @@ def main():
         save_dict["w_quantizers"] = quantizers
 
     if getattr(args, "rsparse", False):
-        rsparse_utils.calibrate_rsparse(model, trainloader, utils.DEV)
+        rsparse_utils.calibrate_rsparse(
+            model,
+            trainloader,
+            utils.DEV,
+            sparse_config_path=args.rsparse_sparse_config_file,
+        )
 
     ## save quantized weight
     if args.quantized_save:

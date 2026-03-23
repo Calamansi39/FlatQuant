@@ -21,6 +21,8 @@ class FlatQuantizedLinear(nn.Module):
             max_samples=args.rsparse_max_samples,
             prefill_ratio=args.rsparse_prefill_ratio,
         ) if getattr(args, "rsparse", False) else None
+        if self.rsparse_state is not None:
+            self.register_buffer("rsparse_dense_weight", torch.empty(0), persistent=False)
 
         self.lwc = args.lwc
         if self.lwc:
@@ -93,9 +95,14 @@ class FlatQuantizedLinear(nn.Module):
         state = self.rsparse_state
         if state.collecting:
             state._collect_samples(hidden_states)
+            dense_quantized = self.act_quantizer(hidden_states).to(x_dtype)
+            return self.linear(dense_quantized)
 
         if hidden_states.size(1) > 1:
-            dense_prefix = int(hidden_states.size(1) * state.prefill_ratio)
+            if state.prefill_ratio >= 1:
+                dense_prefix = hidden_states.size(1)
+            else:
+                dense_prefix = int(hidden_states.size(1) * max(1 - state.prefill_ratio, 0.0))
             prefix = hidden_states[:, :dense_prefix, :]
             suffix = hidden_states[:, dense_prefix:, :]
             outputs = []
@@ -141,4 +148,6 @@ class FlatQuantizedLinear(nn.Module):
             self.linear.bias.data = out_trans(self.linear.bias.data)
         
         self.linear.weight.data = weight.to(ori_dtype)
+        if self.rsparse_state is not None:
+            self.rsparse_dense_weight = self.linear.weight.data.detach().clone()
         self._eval_mode = True
