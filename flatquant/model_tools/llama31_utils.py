@@ -9,6 +9,7 @@ from flatquant.function_utils import get_init_scale, get_decompose_dim
 from flatquant.trans_utils import SVDSingleTransMatrix, SVDDecomposeTransMatrix
 from flatquant.trans_utils import InvSingleTransMatrix, InvDecomposeTransMatrix
 from flatquant.flat_linear import FlatQuantizedLinear
+from flatquant.teal_utils import build_teal_sparsifier
 
 from transformers.models.llama.modeling_llama import LlamaMLP, LlamaAttention, \
                                                      apply_rotary_pos_emb, repeat_kv
@@ -21,6 +22,9 @@ class FlatQuantLlamaMLP(LlamaMLP):
         self.up_proj = FlatQuantizedLinear(args, module.up_proj)
         self.gate_proj = FlatQuantizedLinear(args, module.gate_proj)
         self.down_proj = FlatQuantizedLinear(args, module.down_proj)
+        self.teal_gate_sparsifier = build_teal_sparsifier(args) if getattr(args, "teal_pre_transform", False) else None
+        self.teal_up_sparsifier = build_teal_sparsifier(args) if getattr(args, "teal_pre_transform", False) else None
+        self.teal_down_sparsifier = build_teal_sparsifier(args) if getattr(args, "teal_pre_transform", False) else None
         self.add_fq_trans()
 
         self._ori_mode = False
@@ -43,14 +47,17 @@ class FlatQuantLlamaMLP(LlamaMLP):
             self.up_gate_trans, self.down_trans = None, None
 
     def _trans_forward(self, x):
+        up_input = self.teal_up_sparsifier(x) if self.teal_up_sparsifier is not None else x
+        gate_input = self.teal_gate_sparsifier(x) if self.teal_gate_sparsifier is not None else x
         if self.up_gate_trans is not None:
-            x_ts = self.up_gate_trans(x)
-        else:
-            x_ts = x
-        up_states = self.up_proj(x_ts, qa_trans=self.up_gate_trans)
-        gate_states = self.gate_proj(x_ts, qa_trans=self.up_gate_trans)
+            up_input = self.up_gate_trans(up_input)
+            gate_input = self.up_gate_trans(gate_input)
+        up_states = self.up_proj(up_input, qa_trans=self.up_gate_trans)
+        gate_states = self.gate_proj(gate_input, qa_trans=self.up_gate_trans)
 
         x_act_fn = self.act_fn(gate_states) * up_states
+        if self.teal_down_sparsifier is not None:
+            x_act_fn = self.teal_down_sparsifier(x_act_fn)
         if self.down_trans is not None:
             x_ts_2 = self.down_trans(x_act_fn)
         else:
@@ -118,6 +125,10 @@ class FlatQuantLlamaAttention(LlamaAttention):
         self.k_proj = FlatQuantizedLinear(args, module.k_proj)
         self.v_proj = FlatQuantizedLinear(args, module.v_proj)
         self.o_proj = FlatQuantizedLinear(args, module.o_proj)
+        self.teal_q_sparsifier = build_teal_sparsifier(args) if getattr(args, "teal_pre_transform", False) else None
+        self.teal_k_sparsifier = build_teal_sparsifier(args) if getattr(args, "teal_pre_transform", False) else None
+        self.teal_v_sparsifier = build_teal_sparsifier(args) if getattr(args, "teal_pre_transform", False) else None
+        self.teal_o_sparsifier = build_teal_sparsifier(args) if getattr(args, "teal_pre_transform", False) else None
         self.add_fq_trans()
 
         if args.q_bits < 16:
@@ -159,14 +170,19 @@ class FlatQuantLlamaAttention(LlamaAttention):
             self.vcache_trans = None
 
     def _trans_forward_after_ln(self, hidden_states):
+        query_input = self.teal_q_sparsifier(hidden_states) if self.teal_q_sparsifier is not None else hidden_states
+        key_input = self.teal_k_sparsifier(hidden_states) if self.teal_k_sparsifier is not None else hidden_states
+        value_input = self.teal_v_sparsifier(hidden_states) if self.teal_v_sparsifier is not None else hidden_states
         if self.ln_trans is not None:
-            hidden_states = self.ln_trans(hidden_states)
-        query_states = self.q_proj(hidden_states, qa_trans=self.ln_trans)
-        key_states = self.k_proj(hidden_states, qa_trans=self.ln_trans)
+            query_input = self.ln_trans(query_input)
+            key_input = self.ln_trans(key_input)
+            value_input = self.ln_trans(value_input)
+        query_states = self.q_proj(query_input, qa_trans=self.ln_trans)
+        key_states = self.k_proj(key_input, qa_trans=self.ln_trans)
         if self.args.separate_vtrans:
-            value_states = self.v_proj(hidden_states, qa_trans=self.ln_trans)
+            value_states = self.v_proj(value_input, qa_trans=self.ln_trans)
         else:
-            value_states = self.v_proj(hidden_states, qa_trans=self.ln_trans, out_trans=self.vcache_trans)
+            value_states = self.v_proj(value_input, qa_trans=self.ln_trans, out_trans=self.vcache_trans)
         return query_states, key_states, value_states
 
     def _ori_forward_after_ln(self, hidden_states):
@@ -257,6 +273,8 @@ class FlatQuantLlamaAttention(LlamaAttention):
         if self._ori_mode:
             attn_output = self.o_proj._ori_forward(attn_output)
         else:
+            if self.teal_o_sparsifier is not None:
+                attn_output = self.teal_o_sparsifier(attn_output)
             # new foward: 
             if self.o_trans is None and self.vcache_trans is not None:
                 # attn_output = self.vcache_trans(value_states)

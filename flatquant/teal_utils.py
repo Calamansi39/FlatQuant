@@ -4,6 +4,17 @@ import torch
 import torch.nn as nn
 
 
+def build_teal_sparsifier(args):
+    if not getattr(args, "teal", False):
+        return None
+    return TealInputSparsifier(
+        target_sparsity=args.teal_sparsity,
+        max_samples=args.teal_max_samples,
+        apply_prefill=args.teal_apply_prefill,
+        prefill_keep_ratio=args.teal_prefill_keep_ratio,
+    )
+
+
 class TealInputSparsifier(nn.Module):
     def __init__(self, target_sparsity=0.5, max_samples=200000, apply_prefill=False, prefill_keep_ratio=0.5):
         super().__init__()

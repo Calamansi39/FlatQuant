@@ -4,7 +4,7 @@ import torch.nn.functional as F
 
 from flatquant.quant_utils import WeightQuantizer, ActivationQuantizer
 from flatquant.flat_utils import kronecker_matmul
-from flatquant.teal_utils import TealInputSparsifier
+from flatquant.teal_utils import build_teal_sparsifier
 
 class FlatQuantizedLinear(nn.Module):
     def __init__(self, args, linear: nn.Linear):
@@ -15,12 +15,9 @@ class FlatQuantizedLinear(nn.Module):
         self.weight_quantizer = WeightQuantizer()
         self.weight_quantizer.configure(args.w_bits, perchannel=True, sym=not(args.w_asym), mse=False)
         self.act_quantizer = ActivationQuantizer(bits=args.a_bits, sym=not(args.a_asym), lac=args.lac, groupsize=args.a_groupsize, )
-        self.input_sparsifier = TealInputSparsifier(
-            target_sparsity=args.teal_sparsity,
-            max_samples=args.teal_max_samples,
-            apply_prefill=args.teal_apply_prefill,
-            prefill_keep_ratio=args.teal_prefill_keep_ratio,
-        ) if getattr(args, "teal", False) else None
+        # Keep the original post-transform TEAL path unless the caller explicitly
+        # requests pre-transform sparsity in the outer model wrapper.
+        self.input_sparsifier = build_teal_sparsifier(args) if not getattr(args, "teal_pre_transform", False) else None
 
         self.lwc = args.lwc
         if self.lwc:

@@ -151,6 +151,8 @@ def parser_gen():
                         help='Apply TEAL masking during prefill as well as decode.')
     parser.add_argument('--teal_prefill_keep_ratio', type=float, default=0.5,
                         help='Dense prefix ratio for prefill when TEAL masking is enabled.')
+    parser.add_argument('--teal_pre_transform', action='store_true', default=False,
+                        help='Apply TEAL sparsity before FlatQuant transforms instead of inside FlatQuantizedLinear.')
 
     args = parser.parse_args()
     if args.a_groupsize > -1:
