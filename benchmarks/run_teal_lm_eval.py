@@ -32,6 +32,7 @@ def parse_runner_args():
     parser.add_argument("--teal_sparsity", type=float, default=0.1)
     parser.add_argument("--teal_max_samples", type=int, default=200000)
     parser.add_argument("--teal_prefill_keep_ratio", type=float, default=0.5)
+    parser.add_argument("--teal_pre_transform", action="store_true", default=False)
     parser.add_argument("--nsamples", type=int, default=128)
     parser.add_argument("--cali_dataset", type=str, default="wikitext2")
     parser.add_argument("--hf_token", type=str, default=None)
@@ -61,6 +62,8 @@ def build_flatquant_args(runner_args):
         "--nsamples", str(runner_args.nsamples),
         "--lm_eval_batch_size", str(runner_args.lm_eval_batch_size),
     ]
+    if runner_args.teal_pre_transform:
+        sys.argv.append("--teal_pre_transform")
     if runner_args.hf_token:
         sys.argv.extend(["--hf_token", runner_args.hf_token])
     args, logger = args_utils.parser_gen()
@@ -148,6 +151,7 @@ def main():
         "tasks": runner_args.tasks,
         "teal_sparsity": runner_args.teal_sparsity,
         "teal_prefill_keep_ratio": runner_args.teal_prefill_keep_ratio,
+        "teal_pre_transform": runner_args.teal_pre_transform,
         "nsamples": runner_args.nsamples,
         "lm_eval_batch_size": runner_args.lm_eval_batch_size,
         "limit": runner_args.limit,
