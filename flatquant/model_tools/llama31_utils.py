@@ -43,19 +43,26 @@ class FlatQuantLlamaMLP(LlamaMLP):
             self.up_gate_trans, self.down_trans = None, None
 
     def _trans_forward(self, x):
-        if self.up_gate_trans is not None:
-            x_ts = self.up_gate_trans(x)
+        if getattr(self.args, "rsparse_pre_transform", False):
+            up_states = self.up_proj.forward_pretransform_rsparse(x, transform_fn=self.up_gate_trans)
+            gate_states = self.gate_proj.forward_pretransform_rsparse(x, transform_fn=self.up_gate_trans)
         else:
-            x_ts = x
-        up_states = self.up_proj(x_ts, qa_trans=self.up_gate_trans)
-        gate_states = self.gate_proj(x_ts, qa_trans=self.up_gate_trans)
+            if self.up_gate_trans is not None:
+                x_ts = self.up_gate_trans(x)
+            else:
+                x_ts = x
+            up_states = self.up_proj(x_ts, qa_trans=self.up_gate_trans)
+            gate_states = self.gate_proj(x_ts, qa_trans=self.up_gate_trans)
 
         x_act_fn = self.act_fn(gate_states) * up_states
-        if self.down_trans is not None:
-            x_ts_2 = self.down_trans(x_act_fn)
+        if getattr(self.args, "rsparse_pre_transform", False):
+            down_states = self.down_proj.forward_pretransform_rsparse(x_act_fn, transform_fn=self.down_trans)
         else:
-            x_ts_2 = x_act_fn
-        down_states = self.down_proj(x_ts_2, qa_trans=self.down_trans)
+            if self.down_trans is not None:
+                x_ts_2 = self.down_trans(x_act_fn)
+            else:
+                x_ts_2 = x_act_fn
+            down_states = self.down_proj(x_ts_2, qa_trans=self.down_trans)
         return down_states
 
     def _ori_forward(self, x):
@@ -159,14 +166,19 @@ class FlatQuantLlamaAttention(LlamaAttention):
             self.vcache_trans = None
 
     def _trans_forward_after_ln(self, hidden_states):
-        if self.ln_trans is not None:
-            hidden_states = self.ln_trans(hidden_states)
-        query_states = self.q_proj(hidden_states, qa_trans=self.ln_trans)
-        key_states = self.k_proj(hidden_states, qa_trans=self.ln_trans)
-        if self.args.separate_vtrans:
-            value_states = self.v_proj(hidden_states, qa_trans=self.ln_trans)
+        if getattr(self.args, "rsparse_pre_transform", False):
+            query_states = self.q_proj.forward_pretransform_rsparse(hidden_states, transform_fn=self.ln_trans)
+            key_states = self.k_proj.forward_pretransform_rsparse(hidden_states, transform_fn=self.ln_trans)
+            value_states = self.v_proj.forward_pretransform_rsparse(hidden_states, transform_fn=self.ln_trans)
         else:
-            value_states = self.v_proj(hidden_states, qa_trans=self.ln_trans, out_trans=self.vcache_trans)
+            if self.ln_trans is not None:
+                hidden_states = self.ln_trans(hidden_states)
+            query_states = self.q_proj(hidden_states, qa_trans=self.ln_trans)
+            key_states = self.k_proj(hidden_states, qa_trans=self.ln_trans)
+            if self.args.separate_vtrans:
+                value_states = self.v_proj(hidden_states, qa_trans=self.ln_trans)
+            else:
+                value_states = self.v_proj(hidden_states, qa_trans=self.ln_trans, out_trans=self.vcache_trans)
         return query_states, key_states, value_states
 
     def _ori_forward_after_ln(self, hidden_states):
@@ -265,15 +277,21 @@ class FlatQuantLlamaAttention(LlamaAttention):
                 attn_output = torch.matmul(attn_output, self.vcache_trans.get_matrix(inv_t=True).T.to(attn_output)).reshape(init_shape)
                 attn_output = self.o_proj(attn_output)
             else:
-                init_shape = attn_output.shape
-                attn_output = attn_output.reshape(-1, self.config.num_attention_heads, self.config.hidden_size//self.config.num_attention_heads)
-                attn_output = torch.matmul(self.o_trans.get_matrix().T.to(attn_output), attn_output).reshape(init_shape)
-                if not self._eval_mode:
-                    attn_o_og_it = self.o_trans.get_matrix(inv_t=True)
-                    attn_v_og_it = self.vcache_trans.get_matrix(inv_t=True)
-                    attn_output = self.o_proj(attn_output, qa_trans=[attn_o_og_it, attn_v_og_it])
+                def o_pre_transform(x):
+                    init_shape = x.shape
+                    x = x.reshape(-1, self.config.num_attention_heads, self.config.hidden_size // self.config.num_attention_heads)
+                    return torch.matmul(self.o_trans.get_matrix().T.to(x), x).reshape(init_shape)
+
+                if getattr(self.args, "rsparse_pre_transform", False):
+                    attn_output = self.o_proj.forward_pretransform_rsparse(attn_output, transform_fn=o_pre_transform)
                 else:
-                    attn_output = self.o_proj(attn_output)
+                    attn_output = o_pre_transform(attn_output)
+                    if not self._eval_mode:
+                        attn_o_og_it = self.o_trans.get_matrix(inv_t=True)
+                        attn_v_og_it = self.vcache_trans.get_matrix(inv_t=True)
+                        attn_output = self.o_proj(attn_output, qa_trans=[attn_o_og_it, attn_v_og_it])
+                    else:
+                        attn_output = self.o_proj(attn_output)
 
         if not output_attentions:
             attn_weights = None

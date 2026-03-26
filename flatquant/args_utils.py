@@ -153,6 +153,8 @@ def parser_gen():
                         help='Maximum number of sampled scaled inputs to keep per linear layer during R-Sparse calibration.')
     parser.add_argument('--rsparse_prefill_ratio', type=float, default=0.5,
                         help='Dense prefix ratio during prefill for R-Sparse.')
+    parser.add_argument('--rsparse_pre_transform', action='store_true', default=False,
+                        help='Apply R-Sparse masks before FlatQuant transform T instead of after T.')
 
     args = parser.parse_args()
     if args.a_groupsize > -1:

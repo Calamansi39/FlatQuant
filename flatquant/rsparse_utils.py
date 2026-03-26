@@ -143,8 +143,11 @@ def calibrate_rsparse(model, dataloader, dev, sparse_config_path=None):
     _apply_sparse_config(modules, sparse_config)
 
     for _, module in modules:
+        orig_weight = getattr(module, "rsparse_orig_weight", torch.empty(0, device=module.linear.weight.device))
         dense_weight = getattr(module, "rsparse_dense_weight", torch.empty(0, device=module.linear.weight.device))
-        if dense_weight.numel() == 0:
+        if getattr(module, "rsparse_pre_transform", False) and orig_weight.numel() != 0:
+            dense_weight = orig_weight
+        elif dense_weight.numel() == 0:
             dense_weight = module.linear.weight.data.detach()
         module.rsparse_state.prepare(dense_weight)
         module.rsparse_state.set_enabled(False)
