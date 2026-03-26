@@ -38,6 +38,7 @@ def parse_runner_args():
     parser.add_argument("--rsparse_sparse_config_file", type=str, default=None)
     parser.add_argument("--rsparse_max_samples", type=int, default=200000)
     parser.add_argument("--rsparse_prefill_ratio", type=float, default=0.1)
+    parser.add_argument("--rsparse_pre_transform", action="store_true")
     parser.add_argument("--nsamples", type=int, default=128)
     parser.add_argument("--cali_dataset", type=str, default="wikitext2")
     parser.add_argument("--hf_token", type=str, default=None)
@@ -67,6 +68,8 @@ def build_flatquant_args(runner_args):
         "--nsamples", str(runner_args.nsamples),
         "--lm_eval_batch_size", str(runner_args.lm_eval_batch_size),
     ]
+    if runner_args.rsparse_pre_transform:
+        sys.argv.append("--rsparse_pre_transform")
     if runner_args.rsparse_sparse_config_file:
         sys.argv.extend(["--rsparse_sparse_config_file", runner_args.rsparse_sparse_config_file])
     if runner_args.hf_token:
@@ -160,6 +163,7 @@ def main():
         "rsparse_sparse_ratio": runner_args.rsparse_sparse_ratio,
         "rsparse_sparse_config_file": runner_args.rsparse_sparse_config_file,
         "rsparse_prefill_ratio": runner_args.rsparse_prefill_ratio,
+        "rsparse_pre_transform": runner_args.rsparse_pre_transform,
         "nsamples": runner_args.nsamples,
         "lm_eval_batch_size": runner_args.lm_eval_batch_size,
         "limit": runner_args.limit,

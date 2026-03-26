@@ -144,6 +144,11 @@ class FlatQuantizedLinear(nn.Module):
         hidden_states = self.act_quantizer(hidden_states).to(x_dtype)
         return self.linear(hidden_states)
 
+    def _dense_train_from_pretransform(self, hidden_states, transform_fn=None):
+        if transform_fn is not None:
+            hidden_states = transform_fn(hidden_states)
+        return self._train_forward(hidden_states)
+
     def _eval_forward_rsparse_pretransform(self, hidden_states, transform_fn=None):
         state = self.rsparse_state
         if state.collecting:
@@ -180,13 +185,49 @@ class FlatQuantizedLinear(nn.Module):
         low_rank_output = torch.matmul(torch.matmul(low_rank_input, factors), state.U.to(low_rank_dtype).to(low_rank_input.device).T)
         return sparse_output.to(low_rank_output.dtype) + low_rank_output
 
+    def _train_forward_rsparse_pretransform(self, hidden_states, transform_fn=None):
+        state = self.rsparse_state
+        if state.collecting:
+            state._collect_samples(hidden_states)
+            return self._dense_train_from_pretransform(hidden_states, transform_fn=transform_fn)
+        if not state.enabled or state.scale.numel() == 0:
+            return self._dense_train_from_pretransform(hidden_states, transform_fn=transform_fn)
+
+        if hidden_states.size(1) > 1:
+            if state.prefill_ratio >= 1:
+                dense_prefix = hidden_states.size(1)
+            else:
+                dense_prefix = int(hidden_states.size(1) * max(1 - state.prefill_ratio, 0.0))
+            prefix = hidden_states[:, :dense_prefix, :]
+            suffix = hidden_states[:, dense_prefix:, :]
+            outputs = []
+            if prefix.numel() > 0:
+                outputs.append(self._dense_train_from_pretransform(prefix, transform_fn=transform_fn))
+            if suffix.numel() > 0:
+                outputs.append(self._train_forward_rsparse_pretransform_suffix(suffix, transform_fn=transform_fn))
+            return torch.cat(outputs, dim=1) if len(outputs) > 1 else outputs[0]
+        return self._train_forward_rsparse_pretransform_suffix(hidden_states, transform_fn=transform_fn)
+
+    def _train_forward_rsparse_pretransform_suffix(self, hidden_states, transform_fn=None):
+        state = self.rsparse_state
+        scaled = hidden_states * state.scale.to(hidden_states).view(1, 1, -1)
+        mask = (scaled.abs() > state.threshold.to(hidden_states)).to(hidden_states.dtype)
+        sparse_output = self._dense_train_from_pretransform(hidden_states * mask, transform_fn=transform_fn)
+        if state.rank <= 0 or state.V.numel() == 0:
+            return sparse_output
+
+        low_rank_dtype = torch.bfloat16
+        low_rank_input = (hidden_states * (1 - mask)).to(low_rank_dtype)
+        factors = state.V.to(low_rank_dtype).to(low_rank_input.device)
+        factors = factors * state.S.to(low_rank_dtype).to(low_rank_input.device).unsqueeze(0)
+        low_rank_output = torch.matmul(torch.matmul(low_rank_input, factors), state.U.to(low_rank_dtype).to(low_rank_input.device).T)
+        return sparse_output.to(low_rank_output.dtype) + low_rank_output
+
     def forward_pretransform_rsparse(self, hidden_states, transform_fn=None):
         if self.rsparse_state is None:
             return self._dense_eval_from_pretransform(hidden_states, transform_fn=transform_fn)
         if not self._eval_mode:
-            if transform_fn is not None:
-                hidden_states = transform_fn(hidden_states)
-            return self._train_forward(hidden_states)
+            return self._train_forward_rsparse_pretransform(hidden_states, transform_fn=transform_fn)
         if not (self.rsparse_state.enabled or self.rsparse_state.collecting) or self.rsparse_state.scale.numel() == 0:
             return self._dense_eval_from_pretransform(hidden_states, transform_fn=transform_fn)
         return self._eval_forward_rsparse_pretransform(hidden_states, transform_fn=transform_fn)
