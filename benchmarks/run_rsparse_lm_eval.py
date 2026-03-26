@@ -33,6 +33,7 @@ def parse_runner_args():
     parser.add_argument("--output_json", required=True, help="Where to write JSON results.")
     parser.add_argument("--limit", type=float, default=None, help="Optional sample limit for smoke tests.")
     parser.add_argument("--lm_eval_batch_size", type=int, default=8)
+    parser.add_argument("--distribute_model", action="store_true")
     parser.add_argument("--rsparse_sparsity", type=float, default=0.5)
     parser.add_argument("--rsparse_sparse_ratio", type=float, default=0.5)
     parser.add_argument("--rsparse_sparse_config_file", type=str, default=None)
@@ -63,11 +64,12 @@ def build_flatquant_args(runner_args):
         "--rsparse_sparse_ratio", str(runner_args.rsparse_sparse_ratio),
         "--rsparse_max_samples", str(runner_args.rsparse_max_samples),
         "--rsparse_prefill_ratio", str(runner_args.rsparse_prefill_ratio),
-        "--distribute_model",
         "--cali_dataset", runner_args.cali_dataset,
         "--nsamples", str(runner_args.nsamples),
         "--lm_eval_batch_size", str(runner_args.lm_eval_batch_size),
     ]
+    if runner_args.distribute_model:
+        sys.argv.append("--distribute_model")
     if runner_args.rsparse_pre_transform:
         sys.argv.append("--rsparse_pre_transform")
     if runner_args.rsparse_sparse_config_file:
