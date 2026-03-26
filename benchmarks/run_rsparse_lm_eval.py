@@ -135,7 +135,10 @@ def main():
         utils.DEV,
         sparse_config_path=args.rsparse_sparse_config_file,
     )
-    utils.distribute_model(model)
+    if args.distribute_model:
+        utils.distribute_model(model)
+    else:
+        model.to(utils.DEV)
 
     hflm = HFLM(pretrained=model, tokenizer=tokenizer, batch_size=args.lm_eval_batch_size)
 
