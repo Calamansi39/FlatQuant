@@ -187,6 +187,8 @@ class FlatQuantizedLinear(nn.Module):
             if transform_fn is not None:
                 hidden_states = transform_fn(hidden_states)
             return self._train_forward(hidden_states)
+        if not (self.rsparse_state.enabled or self.rsparse_state.collecting) or self.rsparse_state.scale.numel() == 0:
+            return self._dense_eval_from_pretransform(hidden_states, transform_fn=transform_fn)
         return self._eval_forward_rsparse_pretransform(hidden_states, transform_fn=transform_fn)
 
     def reparameterize(self, qa_trans=None, out_trans=None):
