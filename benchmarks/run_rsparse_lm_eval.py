@@ -35,8 +35,9 @@ def parse_runner_args():
     parser.add_argument("--lm_eval_batch_size", type=int, default=8)
     parser.add_argument("--rsparse_sparsity", type=float, default=0.5)
     parser.add_argument("--rsparse_sparse_ratio", type=float, default=0.5)
+    parser.add_argument("--rsparse_sparse_config_file", type=str, default=None)
     parser.add_argument("--rsparse_max_samples", type=int, default=200000)
-    parser.add_argument("--rsparse_prefill_ratio", type=float, default=0.5)
+    parser.add_argument("--rsparse_prefill_ratio", type=float, default=0.1)
     parser.add_argument("--nsamples", type=int, default=128)
     parser.add_argument("--cali_dataset", type=str, default="wikitext2")
     parser.add_argument("--hf_token", type=str, default=None)
@@ -66,6 +67,8 @@ def build_flatquant_args(runner_args):
         "--nsamples", str(runner_args.nsamples),
         "--lm_eval_batch_size", str(runner_args.lm_eval_batch_size),
     ]
+    if runner_args.rsparse_sparse_config_file:
+        sys.argv.extend(["--rsparse_sparse_config_file", runner_args.rsparse_sparse_config_file])
     if runner_args.hf_token:
         sys.argv.extend(["--hf_token", runner_args.hf_token])
     args, logger = args_utils.parser_gen()
@@ -121,7 +124,12 @@ def main():
     flat_utils.load_flat_matrices(args, model, path=args.matrix_path)
     flat_utils.reparameterize_model(model)
     gptq_utils.gptq_fwrd(model, trainloader, utils.DEV, args)
-    rsparse_utils.calibrate_rsparse(model, trainloader, utils.DEV)
+    rsparse_utils.calibrate_rsparse(
+        model,
+        trainloader,
+        utils.DEV,
+        sparse_config_path=args.rsparse_sparse_config_file,
+    )
     utils.distribute_model(model)
 
     hflm = HFLM(pretrained=model, tokenizer=tokenizer, batch_size=args.lm_eval_batch_size)
@@ -150,6 +158,7 @@ def main():
         "tasks": runner_args.tasks,
         "rsparse_sparsity": runner_args.rsparse_sparsity,
         "rsparse_sparse_ratio": runner_args.rsparse_sparse_ratio,
+        "rsparse_sparse_config_file": runner_args.rsparse_sparse_config_file,
         "rsparse_prefill_ratio": runner_args.rsparse_prefill_ratio,
         "nsamples": runner_args.nsamples,
         "lm_eval_batch_size": runner_args.lm_eval_batch_size,
