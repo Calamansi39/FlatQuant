@@ -30,7 +30,7 @@ def parser_gen():
 
     # General Arguments
     parser.add_argument('--model', type=str, default='meta-llama/Llama-2-7b-hf',
-                        help='Model to load.', choices=supported_models)
+                        help='Model to load. Supports original FlatQuant paths and arbitrary local HuggingFace snapshot/cache paths.')
     parser.add_argument('--seed', type=int, default=0, help='Random seed for HuggingFace and PyTorch.')
     parser.add_argument('--hf_token', type=str, default=None, help='HuggingFace token for model access.')
 
@@ -139,6 +139,18 @@ def parser_gen():
     # Add quantized_save flag
     parser.add_argument('--quantized_save', action = "store_true", default = False,
                         help = 'Save the quantized model checkpoint.')
+
+    # TEAL Sparsity Arguments
+    parser.add_argument('--teal', action='store_true', default=False,
+                        help='Enable TEAL-style magnitude sparsity on linear layer inputs.')
+    parser.add_argument('--teal_sparsity', type=float, default=0.5,
+                        help='Target sparsity for TEAL threshold calibration.')
+    parser.add_argument('--teal_max_samples', type=int, default=200000,
+                        help='Maximum number of sampled input activations to keep per linear layer during TEAL calibration.')
+    parser.add_argument('--teal_apply_prefill', action='store_true', default=False,
+                        help='Apply TEAL masking during prefill as well as decode.')
+    parser.add_argument('--teal_prefill_keep_ratio', type=float, default=0.5,
+                        help='Dense prefix ratio for prefill when TEAL masking is enabled.')
 
     args = parser.parse_args()
     if args.a_groupsize > -1:
